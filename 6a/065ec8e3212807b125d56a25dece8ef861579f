@@ -1,0 +1,33 @@
+src/orca-cli.ts
+  s_47f28073271572::t_e10a66802120a2 7-17,22-46,48-51,53-71,73,88-94,231-233
+README.md
+  s_47f28073271572::t_ebfb56eb921d56 36
+src/multica-client.ts
+  s_47f28073271572::t_75ae23998d5008 7,12,255,258-259,284
+  s_47f28073271572::t_439bf413a3012d 8-11,13-18,126-127,129-254,262,267-273,275-279,287-289,291-295,297-299,304-310,499,505-507
+src/cli-discovery.ts
+  s_47f28073271572::t_ca8565de1966a9 1-209
+orca-plugin.json
+  s_47f28073271572::t_130bc9356debb1 46,49
+src/cli-discovery.test.ts
+  s_47f28073271572::t_3ed6eefcf327ac 1-424
+src/node-shims.d.ts
+  s_47f28073271572::t_76872ebf2f4b0b 6-7,34-39
+  s_47f28073271572::t_2ad5b239a12a42 22-24,29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6a065ec8e3212807b125d56a25dece8ef861579f",
+  "prompts": {},
+  "sessions": {
+    "s_47f28073271572": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2abe8-cf89-7ec2-84d3-789fe43c92e1",
+        "model": "deepseek-flash"
+      },
+      "human_author": "zhulianxin <zhulianxin@corp.netease.com>"
+    }
+  }
+}
