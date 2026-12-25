@@ -4,7 +4,18 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { win32 } from 'node:path'
+import {
+  findWindowsExecutableOnPath,
+  isWindowsCommandNotFound,
+  normalizeConfiguredPath,
+  pathForPlatform,
+  planCliSpawn,
+  readEnv,
+  setEnvValue,
+  type CliResolveOptions,
+  type EnvLike
+} from './cli-discovery.ts'
 import type {
   IssueListInput,
   IssueListOutput,
@@ -112,46 +123,191 @@ const KNOWN_CLI_PATHS = [
   '/usr/local/bin/multica'
 ]
 
-export function resolveMulticaBinary(configuredPath?: string): string {
-  const trimmed = configuredPath?.trim()
-  if (trimmed) return trimmed
+const WINDOWS_NATIVE_NAMES = ['multica.exe', 'multica.com'] as const
+const WINDOWS_SCRIPT_NAMES = ['multica.cmd', 'multica.bat'] as const
 
-  const home = homedir()
+function uniqueDirs(dirs: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const dir of dirs) {
+    const key = dir.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      result.push(dir)
+    }
+  }
+  return result
+}
+
+/**
+ * Well-known Multica CLI install directories on Windows. `native` are probed for
+ * real executables, `scripts` for `.cmd`/`.bat` shims (npm, WSL wrappers, ...).
+ * The Multica Desktop GUI (`%LOCALAPPDATA%\Programs\@multicadesktop\Multica.exe`)
+ * is deliberately never probed: only the CLI bundled in its app payload is, which
+ * mirrors `/Applications/Multica.app/.../resources/bin/multica` on macOS.
+ */
+function windowsMulticaDirs(env: EnvLike, home: string): { native: string[]; scripts: string[] } {
+  const userProfile = readEnv(env, 'USERPROFILE') || home
+  const localAppData = readEnv(env, 'LOCALAPPDATA')
+  const appData = readEnv(env, 'APPDATA')
+  const programFiles = readEnv(env, 'ProgramFiles')
+  const programFilesX86 = readEnv(env, 'ProgramFiles(x86)')
+
+  const native: string[] = [win32.join(userProfile, '.multica', 'bin')]
+  const scripts: string[] = [
+    win32.join(userProfile, '.multica', 'bin'),
+    win32.join(userProfile, '.multica-cli')
+  ]
+
+  if (localAppData) {
+    native.push(
+      win32.join(localAppData, 'Programs', 'Multica', 'bin'),
+      win32.join(localAppData, 'Programs', 'Multica'),
+      win32.join(localAppData, 'Programs', 'Multica CLI'),
+      win32.join(
+        localAppData,
+        'Programs',
+        '@multicadesktop',
+        'resources',
+        'app.asar.unpacked',
+        'resources',
+        'bin'
+      ),
+      win32.join(localAppData, 'Microsoft', 'WinGet', 'Links')
+    )
+    scripts.push(win32.join(localAppData, 'Microsoft', 'WinGet', 'Links'))
+  }
+  if (programFiles) {
+    native.push(win32.join(programFiles, 'Multica', 'bin'), win32.join(programFiles, 'Multica'))
+  }
+  if (programFilesX86) {
+    native.push(win32.join(programFilesX86, 'Multica', 'bin'))
+  }
+  native.push(win32.join(userProfile, 'scoop', 'shims'))
+  if (appData) {
+    scripts.push(win32.join(appData, 'npm'))
+  }
+  return { native: uniqueDirs(native), scripts: uniqueDirs(scripts) }
+}
+
+export function multicaCliNotFoundMessage(binary: string): string {
+  return `Multica CLI not found at "${binary}". Install Multica or set "Multica CLI path" in plugin settings.`
+}
+
+function resolveWindowsMulticaBinary(options: {
+  env: EnvLike
+  exists: (path: string) => boolean
+  home: string
+}): string | undefined {
+  const { env, exists, home } = options
+  const dirs = windowsMulticaDirs(env, home)
+
+  // 1. Real executables in well-known install locations.
+  for (const dir of dirs.native) {
+    for (const name of WINDOWS_NATIVE_NAMES) {
+      const candidate = win32.join(dir, name)
+      if (exists(candidate)) return candidate
+    }
+  }
+  // 2. PATH lookup with PATHEXT semantics (native executables beat script shims).
+  const onPath = findWindowsExecutableOnPath('multica', { env, existsSync: exists })
+  if (onPath) return onPath
+  // 3. Script wrappers (.cmd/.bat) in well-known locations.
+  for (const dir of dirs.scripts) {
+    for (const name of WINDOWS_SCRIPT_NAMES) {
+      const candidate = win32.join(dir, name)
+      if (exists(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+export function resolveMulticaBinary(
+  configuredPath?: string,
+  options: CliResolveOptions = {}
+): string {
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const exists = options.existsSync ?? existsSync
+  const home = options.homeDir ?? homedir()
+
+  const configured = normalizeConfiguredPath(configuredPath, { homeDir: home, platform })
+  if (configured) {
+    if (platform === 'win32') {
+      // A bare command name (e.g. "multica") is looked up with PATHEXT; a directory
+      // is probed for the CLI inside it. Anything else is used verbatim.
+      if (!/[\\/]/.test(configured) && !/\.[a-z0-9]+$/i.test(configured)) {
+        const onPath = findWindowsExecutableOnPath(configured, { env, existsSync: exists })
+        if (onPath) return onPath
+      }
+      for (const name of [...WINDOWS_NATIVE_NAMES, ...WINDOWS_SCRIPT_NAMES]) {
+        const nested = win32.join(configured, name)
+        if (exists(nested)) return nested
+      }
+    }
+    return configured
+  }
+
+  if (platform === 'win32') {
+    return resolveWindowsMulticaBinary({ env, exists, home }) ?? 'multica'
+  }
+
+  const path = pathForPlatform(platform)
   const candidates = [
     ...KNOWN_CLI_PATHS,
-    join(home, '.local', 'bin', 'multica'),
-    join(home, 'go', 'bin', 'multica')
+    path.join(home, '.local', 'bin', 'multica'),
+    path.join(home, 'go', 'bin', 'multica')
   ]
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+    if (exists(candidate)) return candidate
   }
   return 'multica'
 }
 
-function buildSpawnEnv(): Record<string, string | undefined> {
-  const sep = process.platform === 'win32' ? ';' : ':'
-  const currentPath = process.env.PATH ?? ''
+function buildSpawnEnv(
+  platform: string = process.platform,
+  env: EnvLike = process.env,
+  home: string = homedir()
+): EnvLike {
+  const sep = platform === 'win32' ? ';' : ':'
+  const currentPath = readEnv(env, 'PATH') ?? ''
   const extraDirs =
-    process.platform === 'win32'
-      ? []
+    platform === 'win32'
+      ? (() => {
+          const dirs = windowsMulticaDirs(env, home)
+          return [...dirs.native, ...dirs.scripts]
+        })()
       : [
           '/Applications/Multica.app/Contents/Resources/app.asar.unpacked/resources/bin',
           '/opt/homebrew/bin',
           '/usr/local/bin',
-          join(homedir(), '.local', 'bin')
+          pathForPlatform(platform).join(home, '.local', 'bin')
         ]
   const segments = currentPath ? currentPath.split(sep) : []
+  const seen = new Set(
+    segments.map((segment) => (platform === 'win32' ? segment.toLowerCase() : segment))
+  )
   for (const dir of extraDirs) {
-    if (!segments.includes(dir)) segments.push(dir)
+    const key = platform === 'win32' ? dir.toLowerCase() : dir
+    if (!seen.has(key)) {
+      seen.add(key)
+      segments.push(dir)
+    }
   }
-  return { ...process.env, PATH: segments.join(sep) }
+  const next: EnvLike = { ...env }
+  setEnvValue(next, 'PATH', segments.join(sep))
+  return next
 }
 
 export const defaultCliRunner: CliRunner = (binary, args, options) =>
   new Promise((resolve, reject) => {
-    const child = spawn(binary, args, {
-      env: buildSpawnEnv(),
-      stdio: 'pipe'
+    const env = buildSpawnEnv()
+    const plan = planCliSpawn(binary, args, { platform: process.platform, env })
+    const child = spawn(plan.command, plan.args, {
+      env,
+      stdio: 'pipe',
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      ...(plan.windowsHide ? { windowsHide: true } : {})
     })
 
     let stdout = ''
@@ -340,14 +496,15 @@ export class MulticaClient {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (message.includes('ENOENT')) {
-        throw new Error(
-          `Multica CLI not found at "${this.binary}". Install Multica or set "Multica CLI path" in plugin settings.`
-        )
+        throw new Error(multicaCliNotFoundMessage(this.binary))
       }
       throw new Error(`Failed to run multica CLI: ${message}`)
     }
     if (result.code !== 0) {
       const detail = (result.stderr || result.stdout).trim() || `exit code ${result.code}`
+      if (isWindowsCommandNotFound(detail)) {
+        throw new Error(multicaCliNotFoundMessage(this.binary))
+      }
       throw new Error(`multica ${args.slice(0, 2).join(' ')} failed: ${detail}`)
     }
     return result.stdout

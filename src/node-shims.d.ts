@@ -3,6 +3,8 @@ declare module 'node:child_process' {
   export interface SpawnOptions {
     env?: Record<string, string | undefined>
     stdio?: 'pipe' | 'ignore' | ('pipe' | 'ignore')[]
+    windowsHide?: boolean
+    windowsVerbatimArguments?: boolean
   }
   export interface ChildProcess {
     stdout: { on(event: 'data', listener: (chunk: Uint8Array | string) => void): void } | null
@@ -17,14 +19,24 @@ declare module 'node:child_process' {
 
 declare module 'node:fs' {
   export function existsSync(path: string): boolean
+  export function mkdtempSync(prefix: string): string
+  export function writeFileSync(path: string, data: string): void
+  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
 }
 
 declare module 'node:os' {
   export function homedir(): string
+  export function tmpdir(): string
 }
 
 declare module 'node:path' {
   export function join(...paths: string[]): string
+  export const win32: {
+    join(...paths: string[]): string
+  }
+  export const posix: {
+    join(...paths: string[]): string
+  }
 }
 
 declare const process: {

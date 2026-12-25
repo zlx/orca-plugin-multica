@@ -43,10 +43,10 @@
       {
         "key": "cliPath",
         "title": "Multica CLI path",
-        "description": "Optional absolute path to the multica binary. Leave blank to auto-detect on PATH or in /Applications/Multica.app.",
+        "description": "Optional path to the multica CLI binary (.exe or .cmd), without surrounding quotes. Leave blank to auto-detect on PATH and common install locations (macOS: /Applications/Multica.app, ~/.local/bin, ~/go/bin; Windows: %USERPROFILE%\\.multica\\bin, %LOCALAPPDATA%\\Programs, Multica Desktop's bundled CLI). Point this at the CLI, not the Multica Desktop GUI app.",
         "type": "string",
         "default": "",
-        "placeholder": "/Applications/Multica.app/Contents/Resources/app.asar.unpacked/resources/bin/multica"
+        "placeholder": "C:\\Users\\you\\.multica\\bin\\multica.exe"
       },
       {
         "key": "workspaceSlug",

@@ -4,16 +4,73 @@
 // `workspace.create` and `agent.launch` methods currently always open CLI terminals).
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { win32 } from 'node:path'
+import {
+  findWindowsExecutableOnPath,
+  isWindowsCommandNotFound,
+  normalizeConfiguredPath,
+  planCliSpawn,
+  readEnv,
+  type CliResolveOptions,
+  type EnvLike
+} from './cli-discovery.ts'
 import type { CliRunResult, CliRunner } from './multica-client.ts'
 import type { LaunchSurface, OrcaInstalledAgent } from './protocol.ts'
 
 const KNOWN_ORCA_PATHS = ['/Applications/Orca.app/Contents/Resources/bin/orca']
+const WINDOWS_NATIVE_NAMES = ['orca.exe', 'orca.com'] as const
+const WINDOWS_SCRIPT_NAMES = ['orca.cmd', 'orca.bat'] as const
 
-export function resolveOrcaBinary(): string {
-  const fromEnv = process.env.ORCA_CLI_COMMAND?.trim()
+function windowsOrcaDirs(env: EnvLike, home: string): string[] {
+  const localAppData = readEnv(env, 'LOCALAPPDATA')
+  const programFiles = readEnv(env, 'ProgramFiles')
+  const dirs: string[] = []
+  if (localAppData) {
+    dirs.push(
+      win32.join(localAppData, 'Programs', 'Orca', 'resources', 'bin'),
+      win32.join(localAppData, 'Programs', 'Orca', 'bin')
+    )
+  }
+  if (programFiles) {
+    dirs.push(win32.join(programFiles, 'Orca', 'resources', 'bin'))
+  }
+  dirs.push(win32.join(readEnv(env, 'USERPROFILE') || home, 'scoop', 'shims'))
+  return dirs
+}
+
+export function resolveOrcaBinary(options: CliResolveOptions = {}): string {
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const exists = options.existsSync ?? existsSync
+  const home = options.homeDir ?? homedir()
+
+  const fromEnv = normalizeConfiguredPath(readEnv(env, 'ORCA_CLI_COMMAND'), {
+    homeDir: home,
+    platform
+  })
   if (fromEnv) return fromEnv
+
+  if (platform === 'win32') {
+    for (const name of WINDOWS_NATIVE_NAMES) {
+      for (const dir of windowsOrcaDirs(env, home)) {
+        const candidate = win32.join(dir, name)
+        if (exists(candidate)) return candidate
+      }
+    }
+    const onPath = findWindowsExecutableOnPath('orca', { env, existsSync: exists })
+    if (onPath) return onPath
+    for (const name of WINDOWS_SCRIPT_NAMES) {
+      for (const dir of windowsOrcaDirs(env, home)) {
+        const candidate = win32.join(dir, name)
+        if (exists(candidate)) return candidate
+      }
+    }
+    return 'orca'
+  }
+
   for (const candidate of KNOWN_ORCA_PATHS) {
-    if (existsSync(candidate)) return candidate
+    if (exists(candidate)) return candidate
   }
   return 'orca'
 }
@@ -28,9 +85,13 @@ function buildOrcaSpawnEnv(): Record<string, string | undefined> {
 
 export const defaultOrcaCliRunner: CliRunner = (binary, args, options) =>
   new Promise((resolve, reject) => {
-    const child = spawn(binary, args, {
-      env: buildOrcaSpawnEnv(),
-      stdio: 'pipe'
+    const env = buildOrcaSpawnEnv()
+    const plan = planCliSpawn(binary, args, { platform: process.platform, env })
+    const child = spawn(plan.command, plan.args, {
+      env,
+      stdio: 'pipe',
+      ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      ...(plan.windowsHide ? { windowsHide: true } : {})
     })
 
     let stdout = ''
@@ -167,6 +228,9 @@ export class OrcaCliClient {
         parseEnvelope(candidate, `orca ${args.slice(0, 2).join(' ')}`)
       }
       const detail = (result.stderr || result.stdout).trim() || `exit code ${result.code}`
+      if (isWindowsCommandNotFound(detail)) {
+        throw new OrcaCliUnavailableError(`Orca CLI not found at "${this.binary}".`)
+      }
       throw new Error(`orca ${args.slice(0, 2).join(' ')} failed: ${detail}`)
     }
     return result.stdout
