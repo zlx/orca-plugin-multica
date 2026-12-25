@@ -1,0 +1,19 @@
+orca-plugin.json
+  s_47f28073271572::t_c95c1061ceb18e 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1b0ef706f0393cd873a62e6c93927ed81e09e80",
+  "prompts": {},
+  "sessions": {
+    "s_47f28073271572": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2abe8-cf89-7ec2-84d3-789fe43c92e1",
+        "model": "deepseek-flash"
+      },
+      "human_author": "zhulianxin <zhulianxin@corp.netease.com>"
+    }
+  }
+}
